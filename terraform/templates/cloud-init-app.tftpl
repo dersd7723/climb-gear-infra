@@ -1,0 +1,496 @@
+#cloud-config
+password: ${vm_password}
+chpasswd:
+  expire: false
+ssh_pwauth: true
+package_update: true
+packages:
+  - python3-flask
+  - python3-redis
+  - prometheus-node-exporter
+  - curl
+write_files:
+  - path: /etc/dku-lab-role
+    permissions: '0644'
+    content: |
+      app-${node_index}
+  - path: /opt/climbgear/app.py
+    permissions: '0755'
+    content: |
+      import os, json, time, socket
+      from datetime import datetime, timezone, timedelta
+      import redis
+      from flask import Flask, request, jsonify, render_template_string, make_response
+
+      app = Flask(__name__)
+      HOSTNAME = socket.gethostname()
+      KST = timezone(timedelta(hours=9))
+      r = redis.Redis(host="${redis_host}", port=6379, password="${redis_password}", decode_responses=True)
+
+      SIZES = ["220", "230", "240", "250", "260", "270", "280", "290"]
+      INITIAL_QTY = 7
+      DEFAULT_INVENTORY = {s: {"total": INITIAL_QTY, "rented": []} for s in SIZES}
+
+      def now_kst():
+          return datetime.now(KST).strftime("%Y-%m-%d %H:%M")
+
+      def get_db():
+          if not r.exists("db:shoes"):
+              r.set("db:shoes", json.dumps(DEFAULT_INVENTORY))
+          return json.loads(r.get("db:shoes"))
+
+      def save_db(data):
+          r.set("db:shoes", json.dumps(data))
+          r.delete("cache:shoes")
+
+      def get_history():
+          raw = r.lrange("db:history", 0, 29)
+          return [json.loads(x) for x in raw]
+
+      def add_history(user, size):
+          entry = {"id": f"{int(time.time()*1000)}", "user": user, "size": size, "rented_at": now_kst(), "returned_at": "-", "status": "대여 중"}
+          r.lpush("db:history", json.dumps(entry, ensure_ascii=False))
+          r.ltrim("db:history", 0, 99)
+
+      def mark_returned(user, size):
+          for idx, raw in enumerate(r.lrange("db:history", 0, -1)):
+              item = json.loads(raw)
+              if item.get("user") == user and item.get("size") == size and item.get("status") == "대여 중":
+                  item["status"] = "반납 완료"
+                  item["returned_at"] = now_kst()
+                  r.lset("db:history", idx, json.dumps(item, ensure_ascii=False))
+                  break
+
+      HTML_PAGE = '''<!doctype html>
+      <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+      <title>DKU ALPINE GEAR ROOM · 클라이밍화 대여</title>
+      <link rel="preconnect" href="https://fonts.googleapis.com">
+      <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+      <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+      <style>
+        :root {
+          --charcoal: #18181b;
+          --charcoal-sub: #27272a;
+          --terracotta: #d95d39;
+          --terracotta-hover: #bf4b29;
+          --bg: #f4f4f0;
+          --card: #ffffff;
+          --text-main: #18181b;
+          --text-sub: #52525b;
+          --text-muted: #71717a;
+          --border: #e4e4e7;
+          --border-strong: #d4d4d8;
+          --success: #15803d;
+          --warning: #b45309;
+          --danger: #b91c1c;
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'IBM Plex Sans KR', -apple-system, sans-serif; }
+        .mono { font-family: 'JetBrains Mono', monospace; font-variant-numeric: tabular-nums; }
+        body { background: var(--bg); color: var(--text-main); line-height: 1.5; }
+
+        .topbar {
+          background: var(--charcoal);
+          color: #fafafa;
+          border-bottom: 3px solid var(--terracotta);
+          padding: 22px 20px;
+        }
+        .topbar-inner {
+          max-width: 940px;
+          margin: 0 auto;
+          display: flex;
+          align-items: flex-end;
+          justify-content: space-between;
+          gap: 16px;
+          flex-wrap: wrap;
+        }
+        .kicker {
+          font-family: 'JetBrains Mono', monospace;
+          font-size: 0.74rem;
+          letter-spacing: 0.12em;
+          color: #a1a1aa;
+          text-transform: uppercase;
+          margin-bottom: 6px;
+        }
+        .topbar h1 { font-size: 1.5rem; font-weight: 700; letter-spacing: -0.02em; }
+        .topbar-desc { font-size: 0.86rem; color: #a1a1aa; margin-top: 2px; }
+        .status-tag {
+          display: inline-flex;
+          align-items: center;
+          gap: 7px;
+          background: var(--charcoal-sub);
+          border: 1px solid #3f3f46;
+          padding: 6px 12px;
+          border-radius: 4px;
+          font-size: 0.76rem;
+          color: #e4e4e7;
+        }
+        .dot { width: 7px; height: 7px; border-radius: 50%; background: #22c55e; }
+
+        .container { max-width: 940px; margin: 24px auto 48px; padding: 0 16px; }
+
+        .stats-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 20px; }
+        .stat-card {
+          background: var(--card);
+          border: 1px solid var(--border);
+          border-left: 3px solid var(--charcoal);
+          border-radius: 6px;
+          padding: 16px 18px;
+        }
+        .stat-card.avail { border-left-color: var(--success); }
+        .stat-card.rented { border-left-color: var(--terracotta); }
+        .stat-en { font-size: 0.7rem; letter-spacing: 0.08em; color: var(--text-muted); text-transform: uppercase; }
+        .stat-label { font-size: 0.84rem; color: var(--text-sub); font-weight: 600; margin-top: 2px; }
+        .stat-value { font-size: 1.65rem; font-weight: 700; color: var(--text-main); margin-top: 6px; }
+        .stat-value .unit { font-size: 0.88rem; font-weight: 500; color: var(--text-sub); margin-left: 3px; }
+
+        .card {
+          background: var(--card);
+          border: 1px solid var(--border);
+          border-radius: 6px;
+          padding: 22px 24px;
+          margin-bottom: 18px;
+        }
+        .card-header {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          padding-bottom: 12px;
+          margin-bottom: 18px;
+          border-bottom: 1px solid var(--border);
+          gap: 10px;
+          flex-wrap: wrap;
+        }
+        .card-header h2 { font-size: 1.02rem; font-weight: 700; letter-spacing: -0.01em; }
+        .card-sub { font-size: 0.8rem; color: var(--text-muted); }
+
+        .size-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+        .size-box {
+          border: 1px solid var(--border);
+          border-radius: 5px;
+          padding: 14px;
+          background: #fafaf9;
+          transition: border-color 0.15s ease, background 0.15s ease;
+        }
+        .size-box:hover { border-color: var(--charcoal); background: #ffffff; }
+        .size-box.empty { opacity: 0.55; background: #f4f4f5; }
+        .size-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+        .size-label { font-size: 1.15rem; font-weight: 700; color: var(--text-main); }
+        .size-unit { font-size: 0.76rem; color: var(--text-muted); }
+        .size-badge {
+          font-size: 0.72rem; font-weight: 600; padding: 2px 7px; border-radius: 3px;
+          background: #dcfce7; color: var(--success); border: 1px solid #bbf7d0;
+        }
+        .size-box.low .size-badge { background: #fef3c7; color: var(--warning); border-color: #fde68a; }
+        .size-box.empty .size-badge { background: #fee2e2; color: var(--danger); border-color: #fecaca; }
+
+        .progress-bg { width: 100%; height: 5px; background: #e4e4e7; border-radius: 2px; overflow: hidden; margin-bottom: 8px; }
+        .progress-fill { height: 100%; background: var(--charcoal); }
+        .size-box.low .progress-fill { background: var(--terracotta); }
+        .size-box.empty .progress-fill { background: var(--danger); }
+        .size-count-text { font-size: 0.78rem; color: var(--text-sub); text-align: right; }
+
+        .rent-form { display: grid; grid-template-columns: 1fr 1fr 1.2fr auto; gap: 10px; }
+        .input-group { display: flex; flex-direction: column; gap: 5px; }
+        .input-group label { font-size: 0.78rem; font-weight: 600; color: var(--text-sub); }
+        input, select {
+          height: 42px; padding: 0 12px; border-radius: 4px;
+          border: 1px solid var(--border-strong); font-size: 0.9rem;
+          color: var(--text-main); background: #fafaf9;
+        }
+        input:focus, select:focus { outline: none; border-color: var(--terracotta); background: #ffffff; }
+        .btn-submit-wrap { display: flex; align-items: flex-end; }
+        button.btn-primary {
+          height: 42px; padding: 0 20px; border-radius: 4px;
+          background: var(--terracotta); color: #ffffff; border: none;
+          font-size: 0.9rem; font-weight: 600; cursor: pointer; white-space: nowrap;
+        }
+        button.btn-primary:hover { background: var(--terracotta-hover); }
+
+        .table-wrap { overflow-x: auto; }
+        table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+        th, td { padding: 11px 12px; text-align: left; border-bottom: 1px solid var(--border); }
+        th { color: var(--text-sub); font-weight: 600; font-size: 0.78rem; background: #fafaf9; text-transform: uppercase; letter-spacing: 0.03em; }
+        tbody tr:hover { background: #fafaf9; }
+        .pill-size {
+          display: inline-block; background: #f4f4f5; color: var(--text-main);
+          border: 1px solid var(--border-strong); font-weight: 700;
+          padding: 2px 8px; border-radius: 3px; font-size: 0.8rem;
+        }
+        .status-pill {
+          display: inline-block; padding: 2px 8px; border-radius: 3px;
+          font-size: 0.75rem; font-weight: 600;
+        }
+        .status-pill.renting { background: #ffedd5; color: #c2410c; border: 1px solid #fed7aa; }
+        .status-pill.done { background: #f4f4f5; color: #52525b; border: 1px solid #e4e4e7; }
+
+        button.btn-return {
+          background: var(--charcoal); color: #ffffff; border: 1px solid var(--charcoal);
+          padding: 5px 12px; border-radius: 4px; font-size: 0.8rem; font-weight: 500; cursor: pointer;
+        }
+        button.btn-return:hover { background: var(--terracotta); border-color: var(--terracotta); }
+        button.btn-clear {
+          background: #ffffff; color: var(--text-sub); border: 1px solid var(--border-strong);
+          padding: 4px 10px; border-radius: 4px; font-size: 0.76rem; font-weight: 500; cursor: pointer;
+        }
+        button.btn-clear:hover { border-color: var(--danger); color: var(--danger); }
+        .empty-state {
+          text-align: center; padding: 28px 16px; color: var(--text-muted);
+          background: #fafaf9; border: 1px dashed var(--border-strong); border-radius: 4px; font-size: 0.86rem;
+        }
+
+        footer {
+          margin-top: 24px; padding-top: 14px; border-top: 1px solid var(--border-strong);
+          display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+          font-size: 0.75rem; color: var(--text-muted);
+        }
+        @media (max-width: 720px) {
+          .stats-grid, .rent-form { grid-template-columns: 1fr; }
+          .size-grid { grid-template-columns: repeat(2, 1fr); }
+          button.btn-primary { width: 100%; }
+        }
+      </style></head>
+      <body>
+        <header class="topbar">
+          <div class="topbar-inner">
+            <div>
+              <div class="kicker">DANKOOK UNIV. ALPINE CLUB · GEAR ROOM</div>
+              <h1>단국대학교 산악부 클라이밍화 대여</h1>
+              <div class="topbar-desc">사이즈별 실시간 장비 재고 조회 및 부원 대여·반납 기록</div>
+            </div>
+          </div>
+        </header>
+
+        <main class="container">
+          <div class="stats-grid">
+            <div class="stat-card">
+              <div class="stat-en mono">TOTAL INVENTORY</div>
+              <div class="stat-label">전체 보유 수량</div>
+              <div class="stat-value mono">{{ total_capacity }}<span class="unit">켤레</span></div>
+            </div>
+            <div class="stat-card avail">
+              <div class="stat-en mono">AVAILABLE</div>
+              <div class="stat-label">현재 대여 가능</div>
+              <div class="stat-value mono">{{ total_avail }}<span class="unit">켤레</span></div>
+            </div>
+            <div class="stat-card rented">
+              <div class="stat-en mono">CHECKED OUT</div>
+              <div class="stat-label">현재 대여 중</div>
+              <div class="stat-value mono">{{ total_rented }}<span class="unit">켤레</span></div>
+            </div>
+          </div>
+
+          <section class="card">
+            <div class="card-header">
+              <h2>사이즈별 재고 현황</h2>
+              <span class="card-sub mono">220MM – 290MM · 7 PAIRS PER SIZE</span>
+            </div>
+            <div class="size-grid">
+              {% for size in sizes %}{% set info = shoes[size] %}{% set avail = info.total - info.rented|length %}{% set pct = (avail / info.total * 100)|round|int %}
+              <div class="size-box {% if avail == 0 %}empty{% elif avail <= 2 %}low{% endif %}">
+                <div class="size-top">
+                  <div><span class="size-label mono">{{ size }}</span> <span class="size-unit mono">mm</span></div>
+                  <span class="size-badge">{% if avail == 0 %}품절{% elif avail <= 2 %}잔여 적음{% else %}대여 가능{% endif %}</span>
+                </div>
+                <div class="progress-bg"><div class="progress-fill" style="width:{{ pct }}%;"></div></div>
+                <div class="size-count-text mono">잔여 <strong>{{ avail }}</strong> / {{ info.total }}</div>
+              </div>
+              {% endfor %}
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-header">
+              <h2>대여 신청</h2>
+              <span class="card-sub">학번과 이름을 정확히 입력한 뒤 신청하세요</span>
+            </div>
+            <form class="rent-form" method="post" action="/rent">
+              <div class="input-group">
+                <label>학번</label>
+                <input class="mono" type="text" name="student_id" placeholder="32220759" required>
+              </div>
+              <div class="input-group">
+                <label>이름</label>
+                <input type="text" name="name" placeholder="홍길동" required>
+              </div>
+              <div class="input-group">
+                <label>사이즈 선택</label>
+                <select class="mono" name="size" required>
+                  {% for size in sizes %}{% set avail = shoes[size].total - shoes[size].rented|length %}
+                  <option value="{{ size }}" {% if avail == 0 %}disabled{% endif %}>{{ size }} mm (잔여 {{ avail }}켤레)</option>
+                  {% endfor %}
+                </select>
+              </div>
+              <div class="btn-submit-wrap">
+                <button type="submit" class="btn-primary">대여 등록</button>
+              </div>
+            </form>
+          </section>
+
+          <section class="card">
+            <div class="card-header">
+              <h2>현재 대여 중인 부원</h2>
+              <span class="card-sub">장비 회수 확인 후 반납 처리를 진행하세요</span>
+            </div>
+            {% if rental_rows %}
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>학번 / 이름</th><th>사이즈</th><th style="text-align:right;">반납 처리</th></tr></thead>
+                <tbody>
+                  {% for row in rental_rows %}
+                  <tr>
+                    <td><strong>{{ row.user }}</strong></td>
+                    <td><span class="pill-size mono">{{ row.size }} mm</span></td>
+                    <td style="text-align:right;">
+                      <form style="display:inline;" method="post" action="/return">
+                        <input type="hidden" name="size" value="{{ row.size }}">
+                        <input type="hidden" name="user" value="{{ row.user }}">
+                        <button type="submit" class="btn-return">반납 처리</button>
+                      </form>
+                    </td>
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+            {% else %}
+            <div class="empty-state">현재 대여 중인 클라이밍화가 없습니다.</div>
+            {% endif %}
+          </section>
+
+          <section class="card">
+            <div class="card-header">
+              <h2>대여·반납 누적 기록</h2>
+              <div style="display:flex;align-items:center;gap:10px;">
+                <span class="card-sub mono">RECENT 30 LOGS</span>
+                {% if history %}
+                <form method="post" action="/history/clear" style="display:inline;">
+                  <button type="submit" class="btn-clear">로그 초기화</button>
+                </form>
+                {% endif %}
+              </div>
+            </div>
+            {% if history %}
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>학번 / 이름</th><th>사이즈</th><th>대여 일시</th><th>반납 일시</th><th>상태</th></tr></thead>
+                <tbody>
+                  {% for h in history %}
+                  <tr>
+                    <td><strong>{{ h.user }}</strong></td>
+                    <td><span class="pill-size mono">{{ h.size }} mm</span></td>
+                    <td class="mono" style="color:#52525b;font-size:0.82rem;">{{ h.rented_at }}</td>
+                    <td class="mono" style="color:#52525b;font-size:0.82rem;">{{ h.returned_at }}</td>
+                    <td>{% if h.status == "대여 중" %}<span class="status-pill renting">대여 중</span>{% else %}<span class="status-pill done">반납 완료</span>{% endif %}</td>
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+            {% else %}
+            <div class="empty-state">기록된 대여·반납 내역이 없습니다.</div>
+            {% endif %}
+          </section>
+
+          <footer class="mono">
+            <span>DKU ALPINE CLUB EQUIPMENT SYSTEM</span>
+            <span>INSTANCE: {{ host }} · CACHE: {{ cache_status }}</span>
+          </footer>
+        </main>
+      </body></html>'''
+
+      @app.route("/", methods=["GET"])
+      def index():
+          cached = r.get("cache:shoes")
+          if cached:
+              shoes = json.loads(cached)
+              status = "REDIS_HIT"
+          else:
+              time.sleep(0.05)
+              shoes = get_db()
+              r.setex("cache:shoes", 30, json.dumps(shoes))
+              status = "CACHE_MISS"
+          total_capacity = sum(shoes[s]["total"] for s in SIZES if s in shoes)
+          total_rented = sum(len(shoes[s]["rented"]) for s in SIZES if s in shoes)
+          total_avail = total_capacity - total_rented
+          rental_rows = [{"size": s, "user": p} for s in SIZES if s in shoes for p in shoes[s]["rented"]]
+          resp = make_response(render_template_string(
+              HTML_PAGE, sizes=SIZES, shoes=shoes, total_capacity=total_capacity,
+              total_avail=total_avail, total_rented=total_rented, rental_rows=rental_rows,
+              history=get_history(), host=HOSTNAME, cache_status=status
+          ))
+          resp.headers["X-App-Node"] = HOSTNAME
+          resp.headers["X-App-Cache"] = status
+          return resp
+
+      @app.route("/api/shoes", methods=["GET"])
+      def api_shoes():
+          cached = r.get("cache:shoes")
+          if cached:
+              resp = jsonify({"source": "redis-cache", "server": HOSTNAME, "data": json.loads(cached)})
+              resp.headers["X-App-Node"] = HOSTNAME
+              return resp
+          time.sleep(0.05)
+          shoes = get_db()
+          r.setex("cache:shoes", 30, json.dumps(shoes))
+          resp = jsonify({"source": "origin-db", "server": HOSTNAME, "data": shoes})
+          resp.headers["X-App-Node"] = HOSTNAME
+          return resp
+
+      @app.route("/api/history", methods=["GET"])
+      def api_history():
+          resp = jsonify({"server": HOSTNAME, "history": get_history()})
+          resp.headers["X-App-Node"] = HOSTNAME
+          return resp
+
+      @app.route("/rent", methods=["POST"])
+      def rent():
+          sid = request.form.get("student_id", "").strip()
+          name = request.form.get("name", "").strip()
+          legacy = request.form.get("user", "").strip()
+          user = f"{sid} {name}".strip() if (sid or name) else legacy
+          size = request.form.get("size", "")
+          shoes = get_db()
+          if size in shoes and len(shoes[size]["rented"]) < shoes[size]["total"] and user:
+              shoes[size]["rented"].append(user)
+              save_db(shoes)
+              add_history(user, size)
+          return '<script>location.href="/";</script>'
+
+      @app.route("/return", methods=["POST"])
+      def return_shoe():
+          user = request.form.get("user", "")
+          size = request.form.get("size", "")
+          shoes = get_db()
+          if size in shoes and user in shoes[size]["rented"]:
+              shoes[size]["rented"].remove(user)
+              save_db(shoes)
+              mark_returned(user, size)
+          return '<script>location.href="/";</script>'
+
+      @app.route("/history/clear", methods=["POST"])
+      def clear_history():
+          r.delete("db:history")
+          return '<script>location.href="/";</script>'
+
+      @app.route("/health", methods=["GET"])
+      def health():
+          return jsonify({"status": "ok", "server": HOSTNAME})
+
+      if __name__ == "__main__":
+          app.run(host="0.0.0.0", port=5000)
+  - path: /etc/systemd/system/climbgear.service
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=ClimbGear Flask App
+      After=network.target
+
+      [Service]
+      ExecStart=/usr/bin/python3 /opt/climbgear/app.py
+      Restart=always
+
+      [Install]
+      WantedBy=multi-user.target
+runcmd:
+  - systemctl daemon-reload
+  - systemctl enable --now climbgear prometheus-node-exporter

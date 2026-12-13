@@ -1,0 +1,21 @@
+#cloud-config
+password: ${vm_password}
+chpasswd:
+  expire: false
+ssh_pwauth: true
+package_update: true
+packages:
+  - redis-server
+  - prometheus
+  - prometheus-node-exporter
+  - curl
+write_files:
+  - path: /etc/dku-lab-role
+    permissions: '0644'
+    content: |
+      data-monitor
+runcmd:
+  - sed -i 's/^bind 127.0.0.1.*/bind 0.0.0.0/' /etc/redis/redis.conf
+  - grep -q "^requirepass " /etc/redis/redis.conf || echo "requirepass ${redis_password}" >> /etc/redis/redis.conf
+  - systemctl restart redis-server
+  - systemctl enable --now redis-server prometheus prometheus-node-exporter

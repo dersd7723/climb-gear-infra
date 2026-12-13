@@ -1,0 +1,9 @@
+# 실제 배포 시 terraform.tfvars로 복사하여 값을 채워 넣으세요. (실제 값 커밋/제출 금지)
+api_url = "https://cloud.example.com/client/api"
+api_key = "CHANGE_ME_SECRET"
+secret_key = "CHANGE_ME_SECRET"
+name_prefix = "example-value"
+shared_network_id = "example-value"
+app_count = "example-value"
+vm_password = "CHANGE_ME_SECRET"
+redis_password = "CHANGE_ME_SECRET"

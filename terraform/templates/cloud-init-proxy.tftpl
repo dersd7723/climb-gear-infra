@@ -1,0 +1,46 @@
+#cloud-config
+password: ${vm_password}
+chpasswd:
+  expire: false
+ssh_pwauth: true
+package_update: true
+packages:
+  - nginx
+  - prometheus-node-exporter
+  - curl
+write_files:
+  - path: /etc/dku-lab-role
+    permissions: '0644'
+    content: |
+      proxy-cache
+  - path: /etc/nginx/conf.d/climbgear.conf
+    permissions: '0644'
+    content: |
+      proxy_cache_path /var/cache/nginx/climbgear levels=1:2 keys_zone=SHOES_CACHE:10m max_size=100m inactive=60s use_temp_path=off;
+
+      upstream climbgear_backend {
+      %{ for ip in app_ips ~}
+          server ${ip}:5000 max_fails=2 fail_timeout=5s;
+      %{ endfor ~}
+      }
+
+      server {
+          listen 80;
+
+          location / {
+              proxy_pass http://climbgear_backend;
+              proxy_set_header Host $host;
+              proxy_set_header X-Real-IP $remote_addr;
+
+              proxy_cache SHOES_CACHE;
+              proxy_cache_methods GET HEAD;
+              proxy_cache_valid 200 10s;
+              proxy_cache_use_stale error timeout updating http_500 http_502 http_503 http_504;
+              add_header X-Cache-Status $upstream_cache_status;
+          }
+      }
+runcmd:
+  - mkdir -p /var/cache/nginx/climbgear
+  - rm -f /etc/nginx/sites-enabled/default
+  - systemctl restart nginx
+  - systemctl enable nginx prometheus-node-exporter

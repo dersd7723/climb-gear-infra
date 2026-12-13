@@ -1,0 +1,19 @@
+# Terraform 민감정보 및 상태 파일 제외
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+crash.log
+crash.*.log
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
+
+# OS 및 에디터 임시 파일
+.DS_Store
+Thumbs.db
