@@ -12,10 +12,12 @@ Solid Cloud 환경 위에 Terraform으로 구축한 **산악부 동아리 클라
 ## 디렉터리 구조
 ```text
 climb-gear-infra/
-├── .github/workflows/terraform.yml   # GitHub Actions DevSecOps CI (fmt, validate, Trivy)
-├── terraform/                        # Terraform IaC 코드 및 변수 예시 (terraform.tfvars.example)
-├── evidence/                         # 검증 및 시나리오 재현 증빙 캡처 (8종)
-├── REPORT.md                         # 설계·구현·정량 검증·시나리오 대응 최종 보고서
-├── ai-log.md                         # AI 활용 프롬프트, 검증, 시행착오 및 수정 내역
-├── README.md                         # 프로젝트 개요 및 재현 실행 가이드
-└── LICENSE                           # MIT License
+├── .github/workflows/terraform.yml  # GitHub Actions DevSecOps CI (fmt, validate, Trivy)
+├── docs/
+│   ├── REPORT.md                    # 설계·구현·정량 검증·시나리오 대응 최종 보고서 (Markdown)
+│   └── REPORT.pdf                   # 최종 보고서 제출본 (PDF)
+├── evidence/                        # 아키텍처 도식 및 검증·시나리오 증빙 캡처 (9종)
+├── terraform/                       # Terraform IaC 코드, 정책(policy) 및 변수 예시
+├── ai-log.md                        # AI 활용 프롬프트, 검증, 시행착오 및 수정 내역
+├── README.md                        # 프로젝트 개요 및 재현 실행 가이드
+└── LICENSE                          # MIT License
