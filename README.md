@@ -1,5 +1,7 @@
 # 산악부 동아리 클라이밍화 대여 관리 3-Tier 클라우드 인프라 (IaC)
 
+- **GitHub 공개 저장소**: https://github.com/dersd7723/climb-gear-infra
+
 Solid Cloud 환경 위에 Terraform으로 구축한 **산악부 동아리 클라이밍화 대여 관리 시스템**의 3-Tier 고가용성 인프라 프로젝트입니다.
 
 ## 아키텍처 구성 (3-Tier)
